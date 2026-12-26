@@ -26,6 +26,7 @@
     return videos.length===1 ? videos[0] : null;
   }
   const changedMedia=(video,previous)=>video.currentSrc!==previous.src || video.currentTime+2<previous.start;
+  const editing=el=>el?.isContentEditable || el?.matches('textarea,input,select,iframe,[role="textbox"]');
   let notice,removeTimer;
   function report(msg) {
     const videoId=watch();
@@ -89,8 +90,7 @@
     }
     if(msg.arm) {
       const old=document.activeElement;
-      if(!job.b.matches('button') || !job.video || old?.isContentEditable ||
-          old?.matches('textarea,input,select,iframe,[role="textbox"]')) {reply(null);return;}
+      if(!job.b.matches('button') || !job.video || editing(old)) {reply(null);return;}
       job.old=old;
       job.b.focus({preventScroll:true});
       if(document.activeElement!==job.b || !eligible(job.b)) {reply(null);return;}
@@ -110,8 +110,8 @@
     if(last?.player===player && !last.ad) last.ad=ad;
     const b=[...player.querySelectorAll('button,[role="button"]')].find(eligible);
     if(!b) {if(last) last.gone=true; return;}
-    if(!point(b)) return;
-    if(document.hidden && !video) return;
+    // Don't consume this ad's opportunity until it can actually be armed.
+    if(!video || !b.matches('button') || editing(document.activeElement) || !point(b)) return;
     let retry=false;
     if(last && last.player===player) {
       // The URL can switch before the old ad and its button disappear.
@@ -137,18 +137,35 @@
   async function run(job) {
     const {b,player,length,start,url}=job;
     let received=false;
-    function witness(e) { if(e.isTrusted && e.composedPath().includes(b)) received=true; }
+    // A trusted pointer click can be the user's, even while the worker is
+    // sending input. Only count a button activation following guarded Enter.
+    function witness(e) {
+      if(job.key && !job.cancelled && e.isTrusted && e.detail===0 && e.composedPath().includes(b)) received=true;
+    }
     function guard(e) {
       if(!job.old || !e.isTrusted || e.key!=='Enter') return;
-      if(e.target===b && hasAd(player) && eligible(b) && url===location.href) {
+      // The last measurement may have crossed a manual click in transit.
+      if(e.type==='keyup') {
+        // The page can focus a field or remove the button during activation.
+        if(!job.key || e.target!==b) {
+          e.preventDefault();
+          e.stopImmediatePropagation();
+        }
+        return;
+      }
+      if(!job.cancelled && e.target===b && document.activeElement===b &&
+          url===location.href && hasAd(player) && player.contains(b) && eligible(b) &&
+          media(player)===job.video && !changedMedia(job.video,job) && point(b)) {
         job.key=true;
       } else {
+        job.cancelled=true;
         e.preventDefault();
         e.stopImmediatePropagation();
       }
     }
     window.addEventListener('keydown',guard,true);
     window.addEventListener('keypress',guard,true);
+    window.addEventListener('keyup',guard,true);
     window.addEventListener('click',witness,true);
     let result;
     try { result=await chrome.runtime.sendMessage({kind:'activate',videoId:job.videoId,job:job.number}); }
@@ -156,6 +173,7 @@
       window.removeEventListener('click',witness,true);
       window.removeEventListener('keydown',guard,true);
       window.removeEventListener('keypress',guard,true);
+      window.removeEventListener('keyup',guard,true);
       if(job.old && document.activeElement===b && job.old!==b) {
         if(job.old.isConnected && job.old!==document.body) job.old.focus({preventScroll:true});
         else b.blur();
