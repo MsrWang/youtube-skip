@@ -21,10 +21,12 @@
         !b.contains(document.elementFromPoint(x,y))) return null;
     return {x,y};
   }
-  function media(player) {
-    const videos=[...player.querySelectorAll('video')].filter(v=>visible(v)&&!v.paused&&!v.ended&&v.readyState>=1);
+  function media(player,allowPaused=false) {
+    const videos=[...player.querySelectorAll('video')].filter(v=>visible(v)&&(allowPaused||!v.paused)&&!v.ended&&v.readyState>=1);
     return videos.length===1 ? videos[0] : null;
   }
+  const changedMedia=(video,previous)=>video.currentSrc!==previous.src || video.currentTime+2<previous.start;
+  const editing=el=>el?.isContentEditable || el?.matches('textarea,input,select,iframe,[role="textbox"]');
   let notice,removeTimer;
   function report(msg) {
     const videoId=watch();
@@ -40,16 +42,41 @@
     removeTimer=setTimeout(()=>notice.remove(),7000);
   }
 
-  let last=null, pending=null, serial=0;
+  let last=null, pending=null, serial=0, observed=null;
+  // A watch URL can change during the countdown, before the first click.
+  // Keep the original ID with this media, separate from live playback timing.
+  function observeAd(player,videoId,video) {
+    if(observed?.player!==player) observed=null;
+    if(video?.currentSrc) {
+      if(observed && !changedMedia(video,observed)) videoId=observed.videoId;
+      observed={player,videoId,src:video.currentSrc,start:video.currentTime};
+    }
+    return observed;
+  }
   function checkNavigation() {
     const videoId=watch();
     // Remember a departure even if the URL changes back before the reply.
     if(last && last.videoId!==videoId) last.cancelled=true;
+    if(!videoId && !hasAd(observed?.player || last?.player)) last=observed=null;
     return videoId;
   }
   document.addEventListener('click',e=>{
+    if(!e.isTrusted || !chrome.runtime?.id) return;
+    const path=e.composedPath();
     // A real click can arrive while the worker is still attaching or measuring.
-    if(last && e.isTrusted && e.composedPath().includes(last.player)) last.cancelled=true;
+    if(last && path.includes(last.player)) last.cancelled=true;
+    // A user may click between the countdown and the first eligible poll.
+    // Reuse the same ad identity checks without dispatching or reporting a skip.
+    const videoId=watch();
+    if(!videoId) return;
+    const player=document.getElementById('movie_player');
+    if(!hasAd(player) || !path.includes(player)) return;
+    const b=[...player.querySelectorAll('button,[role="button"]')].find(el=>path.includes(el) && eligible(el));
+    if(!b) return;
+    // A pause must not erase the ad identity or move it to the next watch ID.
+    const video=media(player) || media(player,true);
+    const ad=observeAd(player,videoId,video);
+    last={player,videoId,ad,cancelled:true};
   },true);
   // Revalidate against the same content-script instance and exact same button.
   chrome.runtime.onMessage.addListener((msg,sender,reply)=>{
@@ -63,8 +90,7 @@
     }
     if(msg.arm) {
       const old=document.activeElement;
-      if(!job.b.matches('button') || !job.video || old?.isContentEditable ||
-          old?.matches('textarea,input,select,iframe,[role="textbox"]')) {reply(null);return;}
+      if(!job.b.matches('button') || !job.video || editing(old)) {reply(null);return;}
       job.old=old;
       job.b.focus({preventScroll:true});
       if(document.activeElement!==job.b || !eligible(job.b)) {reply(null);return;}
@@ -77,27 +103,30 @@
     const videoId=checkNavigation();
     if (!chrome.runtime?.id || !videoId || pending) return;
     const player=document.getElementById('movie_player');
-    if(!hasAd(player)) { last=null; return; }
+    if(!hasAd(player)) { last=observed=null; return; }
+    const video=media(player);
+    const ad=observeAd(player,videoId,video || media(player,true));
+    // The first readable source after a click is a baseline, not a new ad.
+    if(last?.player===player && !last.ad) last.ad=ad;
     const b=[...player.querySelectorAll('button,[role="button"]')].find(eligible);
     if(!b) {if(last) last.gone=true; return;}
-    if(!point(b)) return;
-    const video=media(player);
-    if(document.hidden && !video) return;
+    // Don't consume this ad's opportunity until it can actually be armed.
+    if(!video || !b.matches('button') || editing(document.activeElement) || !point(b)) return;
     let retry=false;
     if(last && last.player===player) {
       // The URL can switch before the old ad and its button disappear.
-      const newAd=(last.gone || (last.videoId!==videoId && last.video)) && video &&
-        (video.currentSrc!==last.src || video.currentTime+2<last.start);
+      const newAd=last.ad && (last.gone || last.ad.videoId!==videoId) &&
+        video?.currentSrc && changedMedia(video,last.ad);
       if(!newAd) {
         // Retry once only when the worker knows it sent no input. Unknown
         // delivery, a user click, or a changed media source must not repeat.
         if(last.cancelled || !last.retryAt || performance.now()<last.retryAt || !video ||
-            video!==last.video || video.currentSrc!==last.src || video.currentTime+2<last.start) return;
+            video!==last.video || changedMedia(video,last)) return;
         retry=true;
       }
     }
     if(video && Number.isFinite(video.duration) && video.duration-video.currentTime<0.9) return;
-    const job={number:++serial,b,player,video,videoId,retry,src:video?.currentSrc,start:video?.currentTime,
+    const job={number:++serial,b,player,video,videoId,ad,retry,src:video?.currentSrc,start:video?.currentTime,
       length:video?.duration,url:location.href,created:performance.now()};
     last=pending=job;
     run(job).catch(()=>{
@@ -108,18 +137,35 @@
   async function run(job) {
     const {b,player,length,start,url}=job;
     let received=false;
-    function witness(e) { if(e.isTrusted && e.composedPath().includes(b)) received=true; }
+    // A trusted pointer click can be the user's, even while the worker is
+    // sending input. Only count a button activation following guarded Enter.
+    function witness(e) {
+      if(job.key && !job.cancelled && e.isTrusted && e.detail===0 && e.composedPath().includes(b)) received=true;
+    }
     function guard(e) {
       if(!job.old || !e.isTrusted || e.key!=='Enter') return;
-      if(e.target===b && hasAd(player) && eligible(b) && url===location.href) {
+      // The last measurement may have crossed a manual click in transit.
+      if(e.type==='keyup') {
+        // The page can focus a field or remove the button during activation.
+        if(!job.key || e.target!==b) {
+          e.preventDefault();
+          e.stopImmediatePropagation();
+        }
+        return;
+      }
+      if(!job.cancelled && e.target===b && document.activeElement===b &&
+          url===location.href && hasAd(player) && player.contains(b) && eligible(b) &&
+          media(player)===job.video && !changedMedia(job.video,job) && point(b)) {
         job.key=true;
       } else {
+        job.cancelled=true;
         e.preventDefault();
         e.stopImmediatePropagation();
       }
     }
     window.addEventListener('keydown',guard,true);
     window.addEventListener('keypress',guard,true);
+    window.addEventListener('keyup',guard,true);
     window.addEventListener('click',witness,true);
     let result;
     try { result=await chrome.runtime.sendMessage({kind:'activate',videoId:job.videoId,job:job.number}); }
@@ -127,6 +173,7 @@
       window.removeEventListener('click',witness,true);
       window.removeEventListener('keydown',guard,true);
       window.removeEventListener('keypress',guard,true);
+      window.removeEventListener('keyup',guard,true);
       if(job.old && document.activeElement===b && job.old!==b) {
         if(job.old.isConnected && job.old!==document.body) job.old.focus({preventScroll:true});
         else b.blur();
@@ -148,7 +195,7 @@
       log(status==='changed'?'按钮状态变化，已取消':status==='sent'?(job.key?'跳过键已送达，未确认点击':'未确认命中跳过按钮'):'未能连接点击服务');
       return;
     }
-    const stamp=Number.isFinite(length)?Math.floor(start)+' / '+Math.floor(length)+' 秒':'';
+    const stamp=Number.isFinite(length)?Math.floor(start)+' / '+Math.floor(length)+' 秒':'未取得广告计时';
     let previous=null;
     for(let i=0;i<22;i++){
       await new Promise(resolve=>setTimeout(resolve,120));

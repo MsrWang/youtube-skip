@@ -48,25 +48,17 @@ async function activate(sender,job) {
     attached=true;
     const p=await sendToSource(sender,job);
     if(!p || !same(before,await state(sender))) return result;
-    const viaButton=before.mode==='后台标签' || before.mode==='最小化';
-    const q=await sendToSource(sender,job,viaButton);
-    if(!q || ![q.x,q.y,p.x,p.y].every(Number.isFinite) || q.x<=0 || q.y<=0 ||
+    // A mouse command can land on the player if the user dismissed the ad
+    // after the last reply. Arm only the original button in every mode.
+    const q=await sendToSource(sender,job,true);
+    if(!q?.armed || ![q.x,q.y,p.x,p.y].every(Number.isFinite) || q.x<=0 || q.y<=0 ||
         Math.abs(p.x-q.x)>1 || Math.abs(p.y-q.y)>1) return result;
-    const data={x:q.x,y:q.y,button:'left',clickCount:1};
     result.at=stamp();
-    // In hidden tabs the compositor may not have a hit-test surface.
-    // Activate the verified, focused HTML button, never an OS-level key.
-    if (viaButton && !q.armed) return result;
     // A rejected dispatch may still have reached Chrome. Never retry it.
     result.retryable=false;
-    if (viaButton) {
-      const key={key:'Enter',code:'Enter',windowsVirtualKeyCode:13,nativeVirtualKeyCode:36};
-      await chrome.debugger.sendCommand(ref,'Input.dispatchKeyEvent',{...key,type:'keyDown',text:'\r'});
-      await chrome.debugger.sendCommand(ref,'Input.dispatchKeyEvent',{...key,type:'keyUp'});
-    } else {
-      await chrome.debugger.sendCommand(ref,'Input.dispatchMouseEvent',{...data,type:'mousePressed',buttons:1});
-      await chrome.debugger.sendCommand(ref,'Input.dispatchMouseEvent',{...data,type:'mouseReleased',buttons:0});
-    }
+    const key={key:'Enter',code:'Enter',windowsVirtualKeyCode:13,nativeVirtualKeyCode:36};
+    await chrome.debugger.sendCommand(ref,'Input.dispatchKeyEvent',{...key,type:'keyDown',text:'\r'});
+    await chrome.debugger.sendCommand(ref,'Input.dispatchKeyEvent',{...key,type:'keyUp'});
     result.status='sent';
     result.stable=same(before,await state(sender));
   } catch (_) {
