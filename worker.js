@@ -61,8 +61,12 @@ async function activate(sender,job) {
   return result;
 }
 chrome.runtime.onMessage.addListener((msg,sender,respond)=>{
+  // YouTube's same-document navigation can leave sender.url at the initial page.
+  // Require a YouTube sender and verify the current watch URL when Chrome supplies it.
   if(sender.id!==chrome.runtime.id || !Number.isInteger(sender.tab?.id) ||
-      sender.frameId!==0 || !sender.documentId || !isWatch(sender.url)) return;
+      sender.frameId!==0 || !sender.documentId ||
+      !/^https:\/\/(?:www\.)?youtube\.com\//.test(sender.url || '') ||
+      !isWatch(sender.tab.url ?? sender.url)) return;
   if(msg?.kind==='result' && typeof msg.text==='string') {
     // The latest status only. No browsing history, disk storage or remote logging.
     chrome.action.setTitle({title:'YouTube 自动点跳过 · '+msg.text.slice(0,120)}).catch(()=>{});
