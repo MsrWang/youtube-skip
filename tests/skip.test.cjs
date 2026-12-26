@@ -64,8 +64,8 @@ function page(path = '/watch?v=one', paused = false) {
       // Drain the response and its finally handler before advancing the virtual clock.
       await new Promise(setImmediate);
     },
-    click(isTrusted = true, target = button) {
-      const event = { isTrusted, composedPath: () => [target, player] };
+    click(isTrusted = true, target = button, path = [target, player]) {
+      const event = { isTrusted, composedPath: () => path };
       capture.get('click')?.(event);
       listeners.get('click')(event);
     }
@@ -73,6 +73,94 @@ function page(path = '/watch?v=one', paused = false) {
 }
 
 const cancelled = { status: 'changed', retryable: true };
+
+function betweenChecks() {
+  const p = page('/');
+  p.location.href = 'https://www.youtube.com/watch?v=one';
+  p.button.innerText = '5 秒后跳过';
+  p.tick();
+  p.button.innerText = '跳过';
+  return p;
+}
+
+test('a manual skip before the first eligible poll consumes this ad even across a watch ID change', () => {
+  const p = betweenChecks();
+  p.click();
+  p.tick();
+  p.location.search = '?v=two';
+  p.tick(5);
+  assert.equal(p.requests.length, 0);
+  assert.equal(p.reports.length, 0);
+  p.video.currentSrc = 'blob:next-ad';
+  p.tick();
+  assert.deepEqual(p.requests.map(m => m.videoId), ['two']);
+});
+
+test('clicking a child of Skip counts, and leaving ad mode clears that manual skip', () => {
+  const p = betweenChecks();
+  const icon = {};
+  p.click(true, icon, [icon, p.button, p.player]);
+  p.tick(4);
+  assert.equal(p.requests.length, 0);
+  p.player.ad = false;
+  p.tick();
+  p.player.ad = true;
+  p.tick();
+  assert.equal(p.requests.length, 1);
+});
+
+for (const [name, click] of [
+  ['synthetic click', p => p.click(false)],
+  ['video click', p => p.click(true, p.video)],
+  ['disabled button', p => { p.button.disabled = true; p.click(); p.button.disabled = false; }],
+  ['countdown', p => { p.button.innerText = '1 秒后跳过'; p.click(); p.button.innerText = '跳过'; }],
+  ['non-ad player', p => { p.player.ad = false; p.click(); p.player.ad = true; }]
+]) {
+  test('before polling, do not suppress a real skip after a ' + name, () => {
+    const p = betweenChecks();
+    click(p);
+    p.tick(3);
+    assert.equal(p.requests.length, 1);
+    assert.ok(p.measure());
+  });
+}
+
+for (const inFlight of [false, true]) {
+  test('manual skip while paused survives a disabled button, in-flight=' + inFlight, async () => {
+    const p = inFlight ? page() : betweenChecks();
+    p.video.paused = true;
+    p.click();
+    if (inFlight) await p.finish(cancelled);
+    p.button.disabled = true;
+    p.tick();
+    p.button.disabled = p.video.paused = false;
+    p.tick(5);
+    assert.equal(p.requests.length, inFlight ? 1 : 0);
+  });
+}
+
+test('a click on the lingering ad must not consume the incoming video', async () => {
+  const p = page();
+  p.location.search = '?v=two';
+  p.click();
+  await p.finish(cancelled);
+  p.tick();
+  assert.equal(p.requests.length, 1);
+  p.video.currentSrc = 'blob:second-ad';
+  p.tick();
+  assert.deepEqual(p.requests.map(m => m.videoId), ['one', 'two']);
+});
+
+test('a trusted click without a timing sample cannot prove an early end', async () => {
+  const p = page('/watch?v=one', true);
+  p.click();
+  p.player.ad = false;
+  p.button.isConnected = false;
+  p.video.paused = false;
+  await p.finish({ status: 'sent' });
+  assert.match(p.reports[0].text, /未取得广告计时 · 未确认提前结束/);
+  assert.doesNotMatch(p.reports[0].text, /已自动跳过/);
+});
 
 test('home to watch, then leave the page while a request is pending', async () => {
   const p = page('/');

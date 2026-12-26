@@ -21,10 +21,11 @@
         !b.contains(document.elementFromPoint(x,y))) return null;
     return {x,y};
   }
-  function media(player) {
-    const videos=[...player.querySelectorAll('video')].filter(v=>visible(v)&&!v.paused&&!v.ended&&v.readyState>=1);
+  function media(player,allowPaused=false) {
+    const videos=[...player.querySelectorAll('video')].filter(v=>visible(v)&&(allowPaused||!v.paused)&&!v.ended&&v.readyState>=1);
     return videos.length===1 ? videos[0] : null;
   }
+  const changedMedia=(video,previous)=>video.currentSrc!==previous.src || video.currentTime+2<previous.start;
   let notice,removeTimer;
   function report(msg) {
     const videoId=watch();
@@ -48,8 +49,22 @@
     return videoId;
   }
   document.addEventListener('click',e=>{
+    if(!e.isTrusted || !chrome.runtime?.id) return;
+    const path=e.composedPath();
     // A real click can arrive while the worker is still attaching or measuring.
-    if(last && e.isTrusted && e.composedPath().includes(last.player)) last.cancelled=true;
+    if(last && path.includes(last.player)) last.cancelled=true;
+    // A user may click between the countdown and the first eligible poll.
+    // Reuse the same ad identity checks without dispatching or reporting a skip.
+    const videoId=watch();
+    if(!videoId) return;
+    const player=document.getElementById('movie_player');
+    if(!hasAd(player) || !path.includes(player)) return;
+    const b=[...player.querySelectorAll('button,[role="button"]')].find(el=>path.includes(el) && eligible(el));
+    if(!b) return;
+    // A pause must not erase the ad identity or move it to the next watch ID.
+    const video=media(player) || media(player,true);
+    if(last?.player===player && (!video || !changedMedia(video,last))) return;
+    last={player,videoId,video,src:video?.currentSrc,start:video?.currentTime,cancelled:true};
   },true);
   // Revalidate against the same content-script instance and exact same button.
   chrome.runtime.onMessage.addListener((msg,sender,reply)=>{
@@ -86,13 +101,12 @@
     let retry=false;
     if(last && last.player===player) {
       // The URL can switch before the old ad and its button disappear.
-      const newAd=(last.gone || (last.videoId!==videoId && last.video)) && video &&
-        (video.currentSrc!==last.src || video.currentTime+2<last.start);
+      const newAd=(last.gone || (last.videoId!==videoId && last.video)) && video && changedMedia(video,last);
       if(!newAd) {
         // Retry once only when the worker knows it sent no input. Unknown
         // delivery, a user click, or a changed media source must not repeat.
         if(last.cancelled || !last.retryAt || performance.now()<last.retryAt || !video ||
-            video!==last.video || video.currentSrc!==last.src || video.currentTime+2<last.start) return;
+            video!==last.video || changedMedia(video,last)) return;
         retry=true;
       }
     }
@@ -148,7 +162,7 @@
       log(status==='changed'?'按钮状态变化，已取消':status==='sent'?(job.key?'跳过键已送达，未确认点击':'未确认命中跳过按钮'):'未能连接点击服务');
       return;
     }
-    const stamp=Number.isFinite(length)?Math.floor(start)+' / '+Math.floor(length)+' 秒':'';
+    const stamp=Number.isFinite(length)?Math.floor(start)+' / '+Math.floor(length)+' 秒':'未取得广告计时';
     let previous=null;
     for(let i=0;i<22;i++){
       await new Promise(resolve=>setTimeout(resolve,120));
