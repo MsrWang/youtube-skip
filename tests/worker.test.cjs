@@ -50,14 +50,14 @@ async function attempt({ sender = {}, tab = {}, focused = true, state = 'normal'
   return { calls, events, result, measurements, titles };
 }
 
-for (const [name, options, keyboard] of [
-  ['home to watch in the same document', {}, false],
-  ['playlist query changes', { tab: { url: watch + '&list=mix&index=3' } }, false],
-  ['search to watch', { sender: { url: home + 'results?search_query=test' } }, false],
-  ['current URL absent on a direct visit', { sender: { url: watch }, tab: { url: undefined } }, false],
-  ['background window', { focused: false }, false],
-  ['background tab', { tab: { active: false } }, true],
-  ['minimized window', { state: 'minimized', focused: false }, true]
+for (const [name, options] of [
+  ['home to watch in the same document', {}],
+  ['playlist query changes', { tab: { url: watch + '&list=mix&index=3' } }],
+  ['search to watch', { sender: { url: home + 'results?search_query=test' } }],
+  ['current URL absent on a direct visit', { sender: { url: watch }, tab: { url: undefined } }],
+  ['background window', { focused: false }],
+  ['background tab', { tab: { active: false } }],
+  ['minimized window', { state: 'minimized', focused: false }]
 ]) {
   test(name, async () => {
     const { calls, result, events, measurements } = await attempt(options);
@@ -67,17 +67,12 @@ for (const [name, options, keyboard] of [
     assert.equal(result.stable, true);
     assert.equal(measurements, 3);
     assert.deepEqual(calls, [['attach', 21], ['detach', 21]]);
-    const action = keyboard ? 'Input.dispatchKeyEvent' : 'Input.dispatchMouseEvent';
-    const types = keyboard ? ['keyDown', 'keyUp'] : ['mousePressed', 'mouseReleased'];
     assert.deepEqual(events.map(([id, method, p]) => [id, method, p.type]),
-                     types.map(type => [21, action, type]));
+                     [[21, 'Input.dispatchKeyEvent', 'keyDown'], [21, 'Input.dispatchKeyEvent', 'keyUp']]);
     for (const [, , p] of events) {
-      if (keyboard) {
-        assert.equal(p.key, 'Enter');
-        assert.equal(p.windowsVirtualKeyCode, 13);
-      } else {
-        assert.deepEqual([p.button, p.x, p.y], ['left', 17, 99]);
-      }
+      assert.equal(p.key, 'Enter');
+      assert.equal(p.windowsVirtualKeyCode, 13);
+      assert.equal(p.nativeVirtualKeyCode, 36);
     }
   });
 }
@@ -103,6 +98,7 @@ for (const [name, options] of [
   ['final check failed', { cancelAt: 3 }],
   ['active tab changed', { switched: true }],
   ['button moved', { moved: true }],
+  ['foreground button not focused', { unarmed: true }],
   ['button not focused', { tab: { active: false }, unarmed: true }]
 ]) {
   test('no input: ' + name, async () => {
