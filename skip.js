@@ -41,11 +41,22 @@
     removeTimer=setTimeout(()=>notice.remove(),7000);
   }
 
-  let last=null, pending=null, serial=0;
+  let last=null, pending=null, serial=0, observed=null;
+  // A watch URL can change during the countdown, before the first click.
+  // Keep the original ID with this media, separate from live playback timing.
+  function observeAd(player,videoId,video) {
+    if(observed?.player!==player) observed=null;
+    if(video?.currentSrc) {
+      if(observed && !changedMedia(video,observed)) videoId=observed.videoId;
+      observed={player,videoId,src:video.currentSrc,start:video.currentTime};
+    }
+    return observed;
+  }
   function checkNavigation() {
     const videoId=watch();
     // Remember a departure even if the URL changes back before the reply.
     if(last && last.videoId!==videoId) last.cancelled=true;
+    if(!videoId && !hasAd(observed?.player || last?.player)) last=observed=null;
     return videoId;
   }
   document.addEventListener('click',e=>{
@@ -63,8 +74,8 @@
     if(!b) return;
     // A pause must not erase the ad identity or move it to the next watch ID.
     const video=media(player) || media(player,true);
-    if(last?.player===player && (!video || !changedMedia(video,last))) return;
-    last={player,videoId,video,src:video?.currentSrc,start:video?.currentTime,cancelled:true};
+    const ad=observeAd(player,videoId,video);
+    last={player,videoId,ad,cancelled:true};
   },true);
   // Revalidate against the same content-script instance and exact same button.
   chrome.runtime.onMessage.addListener((msg,sender,reply)=>{
@@ -92,16 +103,20 @@
     const videoId=checkNavigation();
     if (!chrome.runtime?.id || !videoId || pending) return;
     const player=document.getElementById('movie_player');
-    if(!hasAd(player)) { last=null; return; }
+    if(!hasAd(player)) { last=observed=null; return; }
+    const video=media(player);
+    const ad=observeAd(player,videoId,video || media(player,true));
+    // The first readable source after a click is a baseline, not a new ad.
+    if(last?.player===player && !last.ad) last.ad=ad;
     const b=[...player.querySelectorAll('button,[role="button"]')].find(eligible);
     if(!b) {if(last) last.gone=true; return;}
     if(!point(b)) return;
-    const video=media(player);
     if(document.hidden && !video) return;
     let retry=false;
     if(last && last.player===player) {
       // The URL can switch before the old ad and its button disappear.
-      const newAd=(last.gone || (last.videoId!==videoId && last.video)) && video && changedMedia(video,last);
+      const newAd=last.ad && (last.gone || last.ad.videoId!==videoId) &&
+        video?.currentSrc && changedMedia(video,last.ad);
       if(!newAd) {
         // Retry once only when the worker knows it sent no input. Unknown
         // delivery, a user click, or a changed media source must not repeat.
@@ -111,7 +126,7 @@
       }
     }
     if(video && Number.isFinite(video.duration) && video.duration-video.currentTime<0.9) return;
-    const job={number:++serial,b,player,video,videoId,retry,src:video?.currentSrc,start:video?.currentTime,
+    const job={number:++serial,b,player,video,videoId,ad,retry,src:video?.currentSrc,start:video?.currentTime,
       length:video?.duration,url:location.href,created:performance.now()};
     last=pending=job;
     run(job).catch(()=>{

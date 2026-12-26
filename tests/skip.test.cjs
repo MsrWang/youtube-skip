@@ -96,6 +96,102 @@ test('a manual skip before the first eligible poll consumes this ad even across 
   assert.deepEqual(p.requests.map(m => m.videoId), ['two']);
 });
 
+for (const paused of [false, true]) {
+  test('navigation before the first manual click keeps the old ad identity, paused=' + paused, () => {
+    const p = betweenChecks();
+    p.location.search = '?v=two';
+    p.video.paused = paused;
+    p.click();
+    p.video.paused = false;
+    p.tick(5);
+    assert.equal(p.requests.length, 0);
+    p.video.currentSrc = 'blob:next-ad';
+    p.tick(4);
+    assert.deepEqual(p.requests.map(m => m.videoId), ['two']);
+    assert.ok(p.measure());
+  });
+}
+
+for (const [name, change] of [
+  ['not ready', v => { v.readyState = 0; }],
+  ['temporarily hidden', v => { v.offsetWidth = 0; }],
+  ['hidden and paused', v => { v.offsetWidth = 0; v.paused = true; }],
+  ['source missing', v => { v.currentSrc = ''; }]
+]) {
+  test('recovering a media sample after a manual skip does not rearm the ad: ' + name, () => {
+    const p = betweenChecks();
+    change(p.video);
+    p.click();
+    p.button.disabled = true;
+    p.tick();
+    p.button.disabled = false;
+    Object.assign(p.video, { readyState: 4, offsetWidth: 50, paused: false, currentSrc: 'blob:ad' });
+    p.tick(5);
+    assert.equal(p.requests.length, 0);
+    p.video.currentSrc = 'blob:next-ad';
+    p.tick();
+    assert.equal(p.requests.length, 1);
+  });
+}
+
+test('with no sample at all, the first readable source must not cause another click', () => {
+  const p = page('/');
+  p.location.href = 'https://www.youtube.com/watch?v=one';
+  p.video.readyState = 0;
+  p.click();
+  p.button.disabled = true;
+  p.tick();
+  p.video.readyState = 4;
+  p.button.disabled = false;
+  p.tick(5);
+  assert.equal(p.requests.length, 0);
+  p.video.currentSrc = 'blob:next-ad';
+  p.tick();
+  assert.equal(p.requests.length, 1);
+});
+
+test('an initial paused request keeps the ad identity separate from playback timing', async () => {
+  const p = page('/watch?v=one', true);
+  p.location.search = '?v=two';
+  p.click();
+  await p.finish(cancelled);
+  p.video.paused = false;
+  p.tick(3);
+  assert.equal(p.requests.length, 1);
+  p.video.currentSrc = 'blob:second-ad';
+  p.tick();
+  assert.deepEqual(p.requests.map(m => m.videoId), ['one', 'two']);
+});
+
+test('use the second countdown when the second manual click has no live sample', () => {
+  const p = betweenChecks();
+  p.click();
+  p.button.disabled = true;
+  p.video.currentSrc = 'blob:second-ad';
+  p.tick(4);
+  p.button.disabled = false;
+  p.video.readyState = 0;
+  p.click();
+  p.video.readyState = 4;
+  p.tick(4);
+  assert.equal(p.requests.length, 0);
+});
+
+test('a countdown that ended off the watch page cannot identify another manual click', () => {
+  const p = betweenChecks();
+  p.location.href = 'https://www.youtube.com/';
+  p.player.ad = false;
+  p.tick(3);
+  p.location.href = 'https://www.youtube.com/watch?v=next';
+  p.player.ad = true;
+  p.video.currentSrc = 'blob:second-ad';
+  p.video.readyState = 0;
+  p.click();
+  p.video.readyState = 4;
+  p.tick(4);
+  assert.equal(p.requests.length, 0);
+});
+
 test('clicking a child of Skip counts, and leaving ad mode clears that manual skip', () => {
   const p = betweenChecks();
   const icon = {};
