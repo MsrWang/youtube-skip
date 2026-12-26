@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "YouTube 自动点跳过",
-  "version": "2.1.1",
+  "version": "2.1.2",
   "description": "在 YouTube 播放页单击可用的跳过广告按钮，支持后台和最小化。悬停图标查看最近结果。不会快进或切换窗口。",
   "minimum_chrome_version": "120",
   "permissions": [
