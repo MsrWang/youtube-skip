@@ -2,9 +2,15 @@
 
 两端共用 `main`、版本号和安装包。Windows 维护者负责 Windows 的问题复现和验收，Mac 维护者负责 macOS。谁发现问题，谁先开分支。涉及共用逻辑时，在 PR 里写明另一端最需要验证的场景。
 
+## 在两台电脑上启用 Codex 协作
+
+首次使用时，在干净的 `main` 上运行 `git pull --ff-only origin main`，或重新克隆仓库。确认根目录有 [AGENTS.md](AGENTS.md)，再在该仓库内启动新的 Codex 会话。Chrome 安装包只包含三个运行文件，开发和交接请使用 Git 工作区。旧版测试可以使用独立解压目录，保留主工作区中的最新协作规则。
+
+每次开工都对照 [Windows 记录](handoff/windows.md) 与 [macOS 记录](handoff/macos.md)，结合 GitHub 上的 PR 和评论判断哪些工作尚未完成。只有已经推送的改动或已公开的 PR 记录才能被另一端获取。
+
 ## 一次改动如何流转
 
-1. 开工前先看未合并的 PR，确认是否有人已在改同一段代码。工作区有本地改动时先在自己的分支提交，保留工作进度。
+1. 开工前先看未合并的 PR，确认是否有人已在改同一段代码。保留已有本地改动，仅在安全且可快进时同步当前主线。
 2. 从最新 `main` 建短期分支。一项改动一个分支，例如 `windows/fix-watch-navigation` 或 `macos/check-background-enter`。日常开发不改版本号。
 3. 提交修复和回归测试。PR 记录复现步骤、平台、Chrome 版本、实际结果和未测项。测试报告只贴汇总，避免公开本机路径、账号和浏览记录。
 4. 另一端可以直接检出同一个 PR 提交验证。若需补改，在该分支追加提交或开关联 PR。两端都改到同一处时，先合并一个 PR，后一个分支合入最新 `origin/main`，按功能解决冲突，重新验证。不要用整份旧文件覆盖对方的修改。
@@ -38,6 +44,4 @@ python3 tools/package.py
 - 合并后从最终提交重新打包，核对其与候选包的 SHA-256。将 `vX.Y.Z` 标签指向该提交，向 GitHub Release 上传 `dist/` 里的 ZIP 和同名 `.sha256`，下载后再校验一次。已发布的包不原地替换，修复另发新版本。
 - Windows 用 `Get-FileHash .\dist\YouTubeSkip-X.Y.Z.zip -Algorithm SHA256`。macOS 进入 `dist` 后运行 `shasum -a 256 -c YouTubeSkip-X.Y.Z.zip.sha256`。两端只比较同一份发布安装包，GitHub 自动生成的源码归档另有内容。
 
-## v2.1.2 给 Mac 端的交接
-
-从 `v2.1.2` 开始回归。重点验证从首页进入视频时能点击、退出播放页后不误触，以及隐藏标签和最小化时 Enter 能否触发官方按钮。若通过，只补充验证记录即可。若需改代码，从最新 `main` 开 `macos/...` 分支，提交 PR，并提醒 Windows 端复测对应路径。
+v2.1.2 的 Mac 回归交接见 [WIN-212-NAV](handoff/windows.md)，处理状态以 [Mac 端回执](handoff/macos.md) 和关联 PR 为准。
