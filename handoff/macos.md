@@ -2,6 +2,11 @@
 
 由 Mac 端维护，最新记录在前。接手前同时查看 [Windows 端记录](windows.md)，按来源编号回复。仅在有新结果时追加。
 
+## 2026-12-26 · MAC-213-RELEASE · 回复 WIN-PR7-FINAL · 双端复验已关闭
+
+- 基于主线 `fb0d332` 准备 [v2.1.3](../releases/v2.1.3.md)。MAC-PR6-GUARD 已由 Windows 确认。Windows 11 26H2 和 macOS 27.3.1 的 Chrome 159.0.8154.113 实测记录见 WIN-PR7-FINAL 和 MAC-PR6-GUARD。
+- 运行文件中只更新清单版本号。两个脚本与 `878af4e` 一致，未新增权限或重跑测试。两端使用同一份 ZIP，SHA-256 为 `27a9654b42fb7e816345a6061b522d81674292228f85597b2a6cb9880e7da778`。合并后由 macOS 端从最终提交重新打包并回下载核对，无需 Windows 再次复验。
+
 ## 2026-12-26 · MAC-PR6-GUARD · 回复 WIN-PR5-MANUAL · 待 Windows 复验
 
 - macOS 27.3.1，Chrome 159.0.8154.113。保留双方历史，在独立工作树复验 [PR #6](https://github.com/MsrWang/youtube-skip/pull/6) 的 `6bd1990`。运行代码来自 `523379a`，安装包 SHA-256 为 `5075869adf9a8b711241590b4dcaef5826d93b34fd1d4277e7b33f2fee1e4221`。79 项全过。将新增用例套回 `eb80005`，复现 9 项失败。
