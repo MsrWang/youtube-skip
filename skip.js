@@ -41,15 +41,22 @@
   }
 
   let last=null, pending=null, serial=0;
+  function checkNavigation() {
+    const videoId=watch();
+    // Remember a departure even if the URL changes back before the reply.
+    if(last && last.videoId!==videoId) last.cancelled=true;
+    return videoId;
+  }
   document.addEventListener('click',e=>{
-    if(last?.retryAt && e.isTrusted && e.composedPath().includes(last.player)) last.retryAt=0;
+    // A real click can arrive while the worker is still attaching or measuring.
+    if(last && e.isTrusted && e.composedPath().includes(last.player)) last.cancelled=true;
   },true);
   // Revalidate against the same content-script instance and exact same button.
   chrome.runtime.onMessage.addListener((msg,sender,reply)=>{
     if (sender.id!==chrome.runtime.id || msg?.kind!=='measure') return;
     const job=pending;
-    if (!job || job.number!==msg.job || job.url!==location.href ||
-        !watch() || !hasAd(job.player) || !job.player.contains(job.b) || !eligible(job.b) ||
+    if (!job || job.number!==msg.job || !checkNavigation() || job.cancelled || job.url!==location.href ||
+        !hasAd(job.player) || !job.player.contains(job.b) || !eligible(job.b) ||
         performance.now()-job.created>2400 || (job.video && (job.video.currentSrc!==job.src || job.video.paused || job.video.ended || !job.video.isConnected)) ||
         (document.hidden && (!job.video || media(job.player)!==job.video))) {
       reply(null); return;
@@ -67,9 +74,8 @@
   });
 
   function check() {
-    const videoId=watch();
-    if (!chrome.runtime?.id || pending) return;
-    if (!videoId) { if(last) last.retryAt=0; return; }
+    const videoId=checkNavigation();
+    if (!chrome.runtime?.id || !videoId || pending) return;
     const player=document.getElementById('movie_player');
     if(!hasAd(player)) { last=null; return; }
     const b=[...player.querySelectorAll('button,[role="button"]')].find(eligible);
@@ -78,12 +84,14 @@
     const video=media(player);
     if(document.hidden && !video) return;
     let retry=false;
-    if(last && last.player===player && last.videoId===videoId) {
-      const newAd=last.gone && video && (video.currentSrc!==last.src || video.currentTime+2<last.start);
+    if(last && last.player===player) {
+      // The URL can switch before the old ad and its button disappear.
+      const newAd=(last.gone || (last.videoId!==videoId && last.video)) && video &&
+        (video.currentSrc!==last.src || video.currentTime+2<last.start);
       if(!newAd) {
         // Retry once only when the worker knows it sent no input. Unknown
         // delivery, a user click, or a changed media source must not repeat.
-        if(!last.retryAt || performance.now()<last.retryAt || !video ||
+        if(last.cancelled || !last.retryAt || performance.now()<last.retryAt || !video ||
             video!==last.video || video.currentSrc!==last.src || video.currentTime+2<last.start) return;
         retry=true;
       }
@@ -127,9 +135,9 @@
     const {status,mode,at,stable}=result || {};
     // A playlist can update its URL during measurement. Discard the old
     // coordinates, but allow one fresh check on the same video and ad.
-    if(watch()===job.videoId && result?.retryable===true &&
+    if(checkNavigation()===job.videoId && result?.retryable===true &&
         (status==='changed' || status==='unavailable') &&
-        !job.retry && !received && !job.key && job.video) {
+        !job.retry && !job.cancelled && !received && !job.key && job.video) {
       job.retryAt=performance.now()+750;
       return;
     }

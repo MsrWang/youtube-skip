@@ -6,10 +6,10 @@ const { join } = require('node:path');
 const { runInNewContext } = require('node:vm');
 const script = readFileSync(join(__dirname, '..', 'skip.js'), 'utf8');
 
-function page(path = '/watch?v=one') {
+function page(path = '/watch?v=one', paused = false) {
   const location = new URL(path, 'https://www.youtube.com');
   const visible = { isConnected: true, offsetWidth: 50, offsetHeight: 20, checkVisibility: () => true };
-  const video = { ...visible, currentSrc: 'blob:ad', currentTime: 5, duration: 31, readyState: 4 };
+  const video = { ...visible, paused, currentSrc: 'blob:ad', currentTime: 5, duration: 31, readyState: 4 };
   const button = {
     ...visible, innerText: '跳过',
     closest: selector => selector.includes('.ytp-ad-module') ? button : null,
@@ -22,7 +22,11 @@ function page(path = '/watch?v=one') {
     contains: node => node === button,
     querySelectorAll: selector => selector === 'video' ? [video] : [button]
   };
-  const listeners = new Map();
+  const listeners = new Map(), capture = new Map();
+  const window = {
+    addEventListener(event, fn) { capture.set(event, fn); },
+    removeEventListener(event, fn) { if (capture.get(event) === fn) capture.delete(event); }
+  };
   const document = {
     getElementById: id => id === 'movie_player' ? player : null,
     elementFromPoint: () => button, hasFocus: () => false,
@@ -41,10 +45,11 @@ function page(path = '/watch?v=one') {
     }
   };
   runInNewContext(script, {
-    chrome: { runtime }, document, window: { addEventListener() {}, removeEventListener() {} },
+    chrome: { runtime }, document, window,
     location, URLSearchParams, innerWidth: 900, innerHeight: 600, getComputedStyle: () => ({}),
     performance: { now: () => now },
-    setInterval(fn, ms) { poll = fn; interval = ms; }
+    setInterval(fn, ms) { poll = fn; interval = ms; },
+    setTimeout(fn, ms) { now += ms; video.currentTime += ms / 1000; fn(); }
   });
   return {
     button, video, player, location, reports, requests,
@@ -59,7 +64,11 @@ function page(path = '/watch?v=one') {
       // Drain the response and its finally handler before advancing the virtual clock.
       await new Promise(setImmediate);
     },
-    click() { listeners.get('click')({ isTrusted: true, composedPath: () => [button, player] }); }
+    click(isTrusted = true, target = button) {
+      const event = { isTrusted, composedPath: () => [target, player] };
+      capture.get('click')?.(event);
+      listeners.get('click')(event);
+    }
   };
 }
 
@@ -86,10 +95,95 @@ test('switching videos invalidates the old job and allows a new one', async () =
   p.location.search = '?v=two';
   assert.equal(p.measure(), null);
   await p.finish(cancelled);
+  p.video.currentSrc = 'blob:next-ad';
   p.tick();
   assert.deepEqual(p.requests.map(m => m.videoId), ['one', 'two']);
   assert.ok(p.measure());
 });
+
+for (const [name, reply] of [
+  ['sent', { status: 'sent' }],
+  ['unknown delivery', undefined],
+  ['pre-input failure', cancelled]
+]) {
+  test('a different watch ID must not rearm a lingering ad after ' + name, async () => {
+    const p = page();
+    await p.finish(reply);
+    p.location.search = '?v=two';
+    p.video.currentTime += 0.4;
+    p.tick(5);
+    assert.equal(p.requests.length, 1);
+    p.video.currentSrc = 'blob:next-ad';
+    p.tick();
+    assert.deepEqual(p.requests.map(m => m.videoId), ['one', 'two']);
+    assert.ok(p.measure());
+  });
+}
+
+test('switching IDs with no initial media sample is not evidence of a new ad', async () => {
+  const p = page('/watch?v=one', true);
+  await p.finish({ status: 'sent' });
+  p.location.search = '?v=two';
+  p.video.paused = false;
+  p.tick(5);
+  assert.equal(p.requests.length, 1);
+});
+
+for (const retry of [false, true]) {
+  test('manual click cancels in-flight ' + (retry ? 'retry' : 'first request'), async () => {
+    const p = page();
+    if (retry) {
+      await p.finish(cancelled);
+      p.tick(3);
+    }
+    const expected = retry ? 2 : 1;
+    assert.equal(p.requests.length, expected);
+    assert.ok(p.measure());
+    p.click(); // The player may leave the same button visible for a short time.
+    assert.equal(p.measure(), null);
+    await p.finish(cancelled);
+    p.tick(6);
+    assert.equal(p.requests.length, expected);
+  });
+}
+
+test('a late pre-input failure cannot rearm a manually clicked button', async () => {
+  const p = page();
+  p.click(true, p.video);
+  await p.finish({ status: 'unavailable', retryable: true });
+  p.tick(6);
+  assert.equal(p.requests.length, 1);
+});
+
+for (const trusted of [true, false]) {
+  test('only a trusted click followed by content progress confirms a skip, trusted=' + trusted, async () => {
+    const p = page();
+    p.click(trusted);
+    p.player.ad = false;
+    p.button.isConnected = false;
+    p.video.currentTime = 0;
+    p.video.duration = 240;
+    await p.finish({ status: 'sent' });
+    assert.equal(p.reports.length, 1);
+    assert.equal(p.reports[0].text.includes('已自动跳过'), trusted);
+    assert.equal(p.requests.length, 1);
+  });
+}
+
+for (const observe of ['poll', 'measure']) {
+  test('leaving and returning cannot revive an in-flight job observed by ' + observe, async () => {
+    const p = page();
+    const watch = p.location.href;
+    p.location.href = 'https://www.youtube.com/';
+    if (observe === 'poll') p.tick();
+    else assert.equal(p.measure(), null);
+    p.location.href = watch;
+    assert.equal(p.measure(), null);
+    await p.finish(cancelled);
+    p.tick(5);
+    assert.equal(p.requests.length, 1);
+  });
+}
 
 test('leaving watch cancels an already scheduled retry, even on return', async () => {
   const p = page();
