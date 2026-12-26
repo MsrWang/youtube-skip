@@ -1,0 +1,148 @@
+(() => {
+  'use strict';
+  const label = /^(?:跳[过過](?:[广廣]告)?|略過(?:廣告)?|skip(?: ads?)?|광고 ?건너뛰기|건너뛰기|(?:広告を)?スキップ)$/i;
+  const adClass = '.ad-showing,.ad-interrupting';
+  const area = '.ytp-ad-module,.video-ads,.ytp-ad-skip-button-container,.ytp-ad-player-overlay,.ytp-skip-ad-button,.ytp-ad-skip-button,.ytp-ad-skip-button-modern,[id^="skip-button:"]';
+  const visible = el => !!el && el.isConnected && el.offsetWidth>0 && el.offsetHeight>0 &&
+    el.checkVisibility({opacityProperty:true,visibilityProperty:true});
+  const token = s => (s || '').replace(/[\u200b-\u200f\ufeff]/g,'').replace(/\s+/g,' ').trim();
+  const watch = () => location.pathname==='/watch' && !!new URLSearchParams(location.search).get('v');
+  const hasAd = player => player?.isConnected && player.matches(adClass);
+  function eligible(b) {
+    if(!b.closest(area) || b.matches(':disabled') || b.closest('a,[hidden],[inert],[aria-disabled="true"]')) return false;
+    const text=token(b.innerText);
+    if (!(label.test(text) || (!text && [b.getAttribute('aria-label'),b.title].some(t=>label.test(token(t)))))) return false;
+    return visible(b) && getComputedStyle(b).pointerEvents!=='none';
+  }
+  function point(b) {
+    const r=b.getBoundingClientRect();
+    const x=r.left+r.width/2,y=r.top+r.height/2;
+    if (r.width<12 || r.height<10 || x<1 || x>=innerWidth || y<1 || y>=innerHeight ||
+        !b.contains(document.elementFromPoint(x,y))) return null;
+    return {x,y};
+  }
+  function media(player) {
+    const videos=[...player.querySelectorAll('video')].filter(v=>visible(v)&&!v.paused&&!v.ended&&v.readyState>=1);
+    return videos.length===1 ? videos[0] : null;
+  }
+  let notice,removeTimer;
+  function report(msg) {
+    if (chrome.runtime?.id) chrome.runtime.sendMessage({kind:'result',text:msg}).catch(()=>{});
+    if (document.hidden || !document.hasFocus()) return;
+    if (!notice?.isConnected) {
+      notice=document.createElement('div');
+      notice.style.cssText='position:fixed;bottom:18px;left:18px;z-index:2147483647;background:#181818e6;color:#fff;padding:8px 12px;border-radius:8px;font:14px sans-serif;pointer-events:none';
+      document.body.append(notice);
+    }
+    notice.textContent='YouTubeSkip · '+msg;
+    clearTimeout(removeTimer);
+    removeTimer=setTimeout(()=>notice.remove(),7000);
+  }
+
+  let last=null, pending=null, serial=0;
+  // Revalidate against the same content-script instance and exact same button.
+  chrome.runtime.onMessage.addListener((msg,sender,reply)=>{
+    if (sender.id!==chrome.runtime.id || msg?.kind!=='measure') return;
+    const job=pending;
+    if (!job || job.number!==msg.job || job.url!==location.href ||
+        !watch() || !hasAd(job.player) || !job.player.contains(job.b) || !eligible(job.b) ||
+        performance.now()-job.created>2400 || (job.video && (job.video.currentSrc!==job.src || job.video.paused || job.video.ended || !job.video.isConnected)) ||
+        (document.hidden && (!job.video || media(job.player)!==job.video))) {
+      reply(null); return;
+    }
+    if(msg.arm) {
+      const old=document.activeElement;
+      if(!job.b.matches('button') || !job.video || old?.isContentEditable ||
+          old?.matches('textarea,input,select,iframe,[role="textbox"]')) {reply(null);return;}
+      job.old=old;
+      job.b.focus({preventScroll:true});
+      if(document.activeElement!==job.b || !eligible(job.b)) {reply(null);return;}
+      const coords=point(job.b);
+      reply(coords?{...coords,armed:true}:null);
+    } else reply(point(job.b));
+  });
+
+  function check() {
+    if (!chrome.runtime?.id || pending || !watch()) return;
+    const player=document.getElementById('movie_player');
+    if(!hasAd(player)) { last=null; return; }
+    const b=[...player.querySelectorAll('button,[role="button"]')].find(eligible);
+    if(!b) {if(last) last.gone=true; return;}
+    if(!point(b)) return;
+    const video=media(player);
+    if(document.hidden && !video) return;
+    if(last && last.player===player && last.url===location.href) {
+      if(!last.gone || !video || (video.currentSrc===last.src && video.currentTime+2>=last.start)) return;
+    }
+    if(video && Number.isFinite(video.duration) && video.duration-video.currentTime<0.9) return;
+    const job={number:++serial,b,player,video,src:video?.currentSrc,start:video?.currentTime,
+      length:video?.duration,url:location.href,created:performance.now()};
+    last=pending=job;
+    run(job).catch(()=>{}).finally(()=>{pending=null;});
+  }
+
+  async function run(job) {
+    const {b,player,length,start,url}=job;
+    let received=false;
+    function witness(e) { if(e.isTrusted && e.composedPath().includes(b)) received=true; }
+    function guard(e) {
+      if(!job.old || !e.isTrusted || e.key!=='Enter') return;
+      if(e.target===b && hasAd(player) && eligible(b) && url===location.href) {
+        job.key=true;
+      } else {
+        e.preventDefault();
+        e.stopImmediatePropagation();
+      }
+    }
+    window.addEventListener('keydown',guard,true);
+    window.addEventListener('keypress',guard,true);
+    window.addEventListener('click',witness,true);
+    let result;
+    try { result=await chrome.runtime.sendMessage({kind:'activate',job:job.number}); }
+    finally {
+      window.removeEventListener('click',witness,true);
+      window.removeEventListener('keydown',guard,true);
+      window.removeEventListener('keypress',guard,true);
+      if(job.old && document.activeElement===b && job.old!==b) {
+        if(job.old.isConnected && job.old!==document.body) job.old.focus({preventScroll:true});
+        else b.blur();
+      }
+    }
+    if(location.href!==url) return;
+    const {status,mode,at,stable}=result || {};
+    const detail=[at,mode,stable?'焦点未变':null].filter(Boolean).join(' ');
+    const log=msg=>report(detail?detail+' · '+msg:msg);
+    if(status!=='sent'||!received) {
+      log(status==='changed'?'按钮状态变化，已取消':status==='sent'?(job.key?'跳过键已送达，未确认点击':'未确认命中跳过按钮'):'未能连接点击服务');
+      return;
+    }
+    const stamp=Number.isFinite(length)?Math.floor(start)+' / '+Math.floor(length)+' 秒':'';
+    let previous=null;
+    for(let i=0;i<22;i++){
+      await new Promise(resolve=>setTimeout(resolve,120));
+      if (location.href!==url || !player.isConnected) return;
+      const elapsed=(performance.now()-job.created)/1000;
+      const current=media(player);
+      if(!hasAd(player) && !visible(b) && current && length-start>elapsed+1) {
+        if(previous && previous.node===current && current.currentTime>previous.time+0.03) {
+          log('已自动跳过 · '+stamp+' · '+elapsed.toFixed(1)+' 秒内正片已播放 · 正片 '+Math.floor(current.duration)+' 秒');
+          return;
+        }
+        previous={node:current,time:current.currentTime};
+      } else previous=null;
+      if(elapsed>5 || length-start<=elapsed+1) break;
+    }
+    log('已点「跳过」 · '+stamp+' · 未确认提前结束');
+  }
+  const timer=setInterval(()=>{if(!chrome.runtime?.id)clearInterval(timer);else check();},350);
+  document.addEventListener('visibilitychange',check);
+  // Use video progress in addition to the timer, which Chrome can throttle in the background.
+  let previousCheck=0;
+  document.addEventListener('timeupdate',e=>{
+    if(document.hidden && e.target instanceof HTMLVideoElement && performance.now()-previousCheck>=300) {
+      previousCheck=performance.now();
+      check();
+    }
+  },true);
+  check();
+})();
