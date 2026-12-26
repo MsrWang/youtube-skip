@@ -1,6 +1,21 @@
 'use strict';
 const inFlight = new Set();
-const isWatch = u => /^https:\/\/(?:www\.)?youtube\.com\/watch\?/.test(u || '');
+// YouTube may navigate without creating a new document. sender.url identifies
+// the initial page. Prefer Chrome's current tab URL, including after leaving watch.
+function sourcePage(sender, videoId) {
+  if (sender.id!==chrome.runtime.id || !Number.isInteger(sender.tab?.id) ||
+      sender.frameId!==0 || !sender.documentId || typeof videoId!=='string' || !videoId) return null;
+  try {
+    const initial=new URL(sender.url);
+    const live=new URL(sender.tab.url ?? sender.url);
+    if(!['https://www.youtube.com','https://youtube.com'].includes(initial.origin) ||
+        initial.protocol!=='https:' || initial.username || initial.password ||
+        (sender.origin && sender.origin!==initial.origin) ||
+        live.origin!==initial.origin || live.username || live.password ||
+        live.pathname!=='/watch' || live.searchParams.get('v')!==videoId) return null;
+    return initial;
+  } catch { return null; }
+}
 const sendToSource = (sender, job, arm=false) => chrome.tabs.sendMessage(sender.tab.id,
   {job,kind:'measure',arm},{documentId:sender.documentId});
 
@@ -23,7 +38,7 @@ async function activate(sender,job) {
   if(inFlight.has(tabId)) return {status:'busy'};
   inFlight.add(tabId);
   let attached=false;
-  const result={status:'changed'};
+  const result={status:'changed',retryable:true};
   try {
     // Never select, focus or restore any tab/window. Bind to the initiating document.
     const before=await state(sender);
@@ -41,8 +56,10 @@ async function activate(sender,job) {
     result.at=stamp();
     // In hidden tabs the compositor may not have a hit-test surface.
     // Activate the verified, focused HTML button, never an OS-level key.
+    if (viaButton && !q.armed) return result;
+    // A rejected dispatch may still have reached Chrome. Never retry it.
+    result.retryable=false;
     if (viaButton) {
-      if (!q.armed) return result;
       const key={key:'Enter',code:'Enter',windowsVirtualKeyCode:13,nativeVirtualKeyCode:36};
       await chrome.debugger.sendCommand(ref,'Input.dispatchKeyEvent',{...key,type:'keyDown',text:'\r'});
       await chrome.debugger.sendCommand(ref,'Input.dispatchKeyEvent',{...key,type:'keyUp'});
@@ -61,12 +78,8 @@ async function activate(sender,job) {
   return result;
 }
 chrome.runtime.onMessage.addListener((msg,sender,respond)=>{
-  // YouTube's same-document navigation can leave sender.url at the initial page.
-  // Require a YouTube sender and verify the current watch URL when Chrome supplies it.
-  if(sender.id!==chrome.runtime.id || !Number.isInteger(sender.tab?.id) ||
-      sender.frameId!==0 || !sender.documentId ||
-      !/^https:\/\/(?:www\.)?youtube\.com\//.test(sender.url || '') ||
-      !isWatch(sender.tab.url ?? sender.url)) return;
+  const initial=sourcePage(sender,msg?.videoId);
+  if(!initial) return;
   if(msg?.kind==='result' && typeof msg.text==='string') {
     // The latest status only. No browsing history, disk storage or remote logging.
     chrome.action.setTitle({title:'YouTube 自动点跳过 · '+msg.text.slice(0,120)}).catch(()=>{});
@@ -74,6 +87,7 @@ chrome.runtime.onMessage.addListener((msg,sender,respond)=>{
     return;
   }
   if(msg?.kind!=='activate' || !Number.isSafeInteger(msg.job)) return;
-  activate(sender,msg.job).then(respond,()=>respond({status:'unavailable'}));
+  activate(sender,msg.job).then(result=>respond({...result,fromHome:initial.pathname==='/'}),
+    ()=>respond({status:'unavailable'}));
   return true;
 });

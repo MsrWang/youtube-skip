@@ -31,7 +31,7 @@
 ## 修改、验证和合并
 
 - 新开发任务从已同步的 `origin/main` 创建一个短期主题分支，例如 `git switch --no-track -c windows/fix-watch-navigation origin/main`。续做自己的任务沿用原分支。先看是否有重叠 PR。若两端同时改同一逻辑，先合并一方，另一方整合最新主线并重新测试。不要整文件覆盖、强推或改写对方提交。
-- 按 [CONTRIBUTING.md](CONTRIBUTING.md) 执行适用检查。脚本改动运行 `node --check skip.js`、`node --check worker.js`、`node --test tests/worker.test.cjs`。文档改动检查路径、交接一致性和 `git diff --check`。模拟结果与真实广告测试分开记录。
+- 按 [CONTRIBUTING.md](CONTRIBUTING.md) 执行适用检查。脚本改动运行 `node --check skip.js`、`node --check worker.js`、`node --test tests/worker.test.cjs`、`node --test tests/skip.test.cjs`。文档改动检查路径、交接一致性和 `git diff --check`。模拟结果与真实广告测试分开记录。
 - 只在官方跳过按钮可用时操作，不快进、不调速、不绕过不可跳广告，不频繁刷新或批量切换视频。仅向发起请求的 YouTube 文档派发输入，保留调试提示。不移动系统鼠标、不抢焦点、不恢复最小化窗口、不向办公软件发键。保留用户账号、标签和其他扩展。遇到平台验证或异常提示时暂停并通知用户。
 - 涉及点击行为的实测覆盖直接打开、首页进入、切换与离开播放页，以及前台、后台标签、其他应用、最小化和重启恢复。以可信点击、广告提前结束、正片进度继续增加为成功条件。记录广告原时长、点击进度、恢复耗时和焦点变化，缺少样本标为待验。
 

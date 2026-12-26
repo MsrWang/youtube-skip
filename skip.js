@@ -6,7 +6,7 @@
   const visible = el => !!el && el.isConnected && el.offsetWidth>0 && el.offsetHeight>0 &&
     el.checkVisibility({opacityProperty:true,visibilityProperty:true});
   const token = s => (s || '').replace(/[\u200b-\u200f\ufeff]/g,'').replace(/\s+/g,' ').trim();
-  const watch = () => location.pathname==='/watch' && !!new URLSearchParams(location.search).get('v');
+  const watch = () => location.pathname==='/watch' ? new URLSearchParams(location.search).get('v') : null;
   const hasAd = player => player?.isConnected && player.matches(adClass);
   function eligible(b) {
     if(!b.closest(area) || b.matches(':disabled') || b.closest('a,[hidden],[inert],[aria-disabled="true"]')) return false;
@@ -27,7 +27,8 @@
   }
   let notice,removeTimer;
   function report(msg) {
-    if (chrome.runtime?.id) chrome.runtime.sendMessage({kind:'result',text:msg}).catch(()=>{});
+    const videoId=watch();
+    if (chrome.runtime?.id && videoId) chrome.runtime.sendMessage({kind:'result',videoId,text:msg}).catch(()=>{});
     if (document.hidden || !document.hasFocus()) return;
     if (!notice?.isConnected) {
       notice=document.createElement('div');
@@ -40,6 +41,9 @@
   }
 
   let last=null, pending=null, serial=0;
+  document.addEventListener('click',e=>{
+    if(last?.retryAt && e.isTrusted && e.composedPath().includes(last.player)) last.retryAt=0;
+  },true);
   // Revalidate against the same content-script instance and exact same button.
   chrome.runtime.onMessage.addListener((msg,sender,reply)=>{
     if (sender.id!==chrome.runtime.id || msg?.kind!=='measure') return;
@@ -63,7 +67,9 @@
   });
 
   function check() {
-    if (!chrome.runtime?.id || pending || !watch()) return;
+    const videoId=watch();
+    if (!chrome.runtime?.id || pending) return;
+    if (!videoId) { if(last) last.retryAt=0; return; }
     const player=document.getElementById('movie_player');
     if(!hasAd(player)) { last=null; return; }
     const b=[...player.querySelectorAll('button,[role="button"]')].find(eligible);
@@ -71,14 +77,24 @@
     if(!point(b)) return;
     const video=media(player);
     if(document.hidden && !video) return;
-    if(last && last.player===player && last.url===location.href) {
-      if(!last.gone || !video || (video.currentSrc===last.src && video.currentTime+2>=last.start)) return;
+    let retry=false;
+    if(last && last.player===player && last.videoId===videoId) {
+      const newAd=last.gone && video && (video.currentSrc!==last.src || video.currentTime+2<last.start);
+      if(!newAd) {
+        // Retry once only when the worker knows it sent no input. Unknown
+        // delivery, a user click, or a changed media source must not repeat.
+        if(!last.retryAt || performance.now()<last.retryAt || !video ||
+            video!==last.video || video.currentSrc!==last.src || video.currentTime+2<last.start) return;
+        retry=true;
+      }
     }
     if(video && Number.isFinite(video.duration) && video.duration-video.currentTime<0.9) return;
-    const job={number:++serial,b,player,video,src:video?.currentSrc,start:video?.currentTime,
+    const job={number:++serial,b,player,video,videoId,retry,src:video?.currentSrc,start:video?.currentTime,
       length:video?.duration,url:location.href,created:performance.now()};
     last=pending=job;
-    run(job).catch(()=>{}).finally(()=>{pending=null;});
+    run(job).catch(()=>{
+      if(chrome.runtime?.id && location.href===job.url) report('未收到点击服务回复，未重复点击');
+    }).finally(()=>{pending=null;});
   }
 
   async function run(job) {
@@ -98,7 +114,7 @@
     window.addEventListener('keypress',guard,true);
     window.addEventListener('click',witness,true);
     let result;
-    try { result=await chrome.runtime.sendMessage({kind:'activate',job:job.number}); }
+    try { result=await chrome.runtime.sendMessage({kind:'activate',videoId:job.videoId,job:job.number}); }
     finally {
       window.removeEventListener('click',witness,true);
       window.removeEventListener('keydown',guard,true);
@@ -108,9 +124,17 @@
         else b.blur();
       }
     }
-    if(location.href!==url) return;
     const {status,mode,at,stable}=result || {};
-    const detail=[at,mode,stable?'焦点未变':null].filter(Boolean).join(' ');
+    // A playlist can update its URL during measurement. Discard the old
+    // coordinates, but allow one fresh check on the same video and ad.
+    if(watch()===job.videoId && result?.retryable===true &&
+        (status==='changed' || status==='unavailable') &&
+        !job.retry && !received && !job.key && job.video) {
+      job.retryAt=performance.now()+750;
+      return;
+    }
+    if(location.href!==url) return;
+    const detail=[at,mode,result?.fromHome?'首页进入':null,stable?'焦点未变':null].filter(Boolean).join(' ');
     const log=msg=>report(detail?detail+' · '+msg:msg);
     if(status!=='sent'||!received) {
       log(status==='changed'?'按钮状态变化，已取消':status==='sent'?(job.key?'跳过键已送达，未确认点击':'未确认命中跳过按钮'):'未能连接点击服务');
